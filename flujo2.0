@@ -1,0 +1,1102 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+<title>Flujo de Caja</title>
+<meta name="description" content="App de flujo de caja: ingresos, gastos, centros de costo y proyección mensual." />
+<meta name="theme-color" content="#4f46e5" />
+<link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><rect width=%22100%22 height=%22100%22 rx=%2222%22 fill=%22%234f46e5%22/><text x=%2250%22 y=%2266%22 font-size=%2255%22 fill=%22white%22 text-anchor=%22middle%22 font-family=%22Arial%22>$</text></svg>" />
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js" crossorigin></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js" crossorigin></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/prop-types/15.8.1/prop-types.min.js" crossorigin></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-is/18.2.0/umd/react-is.production.min.js" crossorigin></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js" crossorigin></script>
+<script src="https://unpkg.com/recharts@2.12.7/umd/Recharts.min.js" crossorigin></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js" crossorigin></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js" crossorigin></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/lucide/0.383.0/umd/lucide.min.js" crossorigin></script>
+<script src="https://cdn.tailwindcss.com"></script>
+
+<style>
+  html, body { background:#f8fafc; margin:0; padding:0; }
+  #root { min-height:100vh; }
+  ::-webkit-scrollbar { width:8px; height:8px; }
+  ::-webkit-scrollbar-thumb { background:#cbd5e1; border-radius:4px; }
+  #boot-error { display:none; max-width:600px; margin:80px auto; padding:24px; font-family:system-ui,sans-serif; color:#475569; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<div id="boot-error">
+  <h2 style="color:#1e293b;margin-bottom:8px;">No se pudo cargar la app</h2>
+  <p>Revisa tu conexión a internet y recarga la página. Si el problema persiste, revisa la consola del navegador (F12) para más detalles.</p>
+</div>
+
+<script type="text/babel" data-presets="react" data-type="module">
+const { useState, useEffect, useMemo } = React;
+const Recharts = window.Recharts || {};
+const {
+  ComposedChart, Bar, Line, XAxis, YAxis, Tooltip, ResponsiveContainer,
+  CartesianGrid, Legend
+} = Recharts;
+
+// ---------- lucide icon helper (UMD exposes lucide.icons + createElement names) ----------
+function Icon({ name, size = 18, className = "", strokeWidth = 2 }) {
+  const ref = React.useRef(null);
+  useEffect(() => {
+    if (ref.current) {
+      ref.current.innerHTML = "";
+      const svg = lucide.createElement(lucide.icons[name]);
+      ref.current.appendChild(svg);
+      const svgEl = ref.current.querySelector("svg");
+      if (svgEl) {
+        svgEl.setAttribute("width", size);
+        svgEl.setAttribute("height", size);
+        svgEl.setAttribute("stroke-width", strokeWidth);
+        svgEl.classList.add(...className.split(" ").filter(Boolean));
+      }
+    }
+  }, [name, size, className, strokeWidth]);
+  return <span ref={ref} style={{ display: "inline-flex", lineHeight: 0 }} />;
+}
+
+// ---------- Helpers ----------
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+const formatCLP = (n) => "$" + Math.round(n || 0).toLocaleString("es-CL");
+const formatThousands = (str) => {
+  const d = String(str).replace(/\D/g, "");
+  return d ? parseInt(d, 10).toLocaleString("es-CL") : "";
+};
+const parseAmount = (str) => parseInt(String(str).replace(/\D/g, ""), 10) || 0;
+const toDateStr = (date) => {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, "0");
+  const d = String(date.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+};
+const parseDate = (str) => {
+  const [y, m, d] = str.split("-").map(Number);
+  return new Date(y, m - 1, d);
+};
+const MESES = ["Enero","Febrero","Marzo","Abril","Mayo","Junio","Julio","Agosto","Septiembre","Octubre","Noviembre","Diciembre"];
+const MESES_CORTO = ["Ene","Feb","Mar","Abr","May","Jun","Jul","Ago","Sep","Oct","Nov","Dic"];
+const startOfWeek = (d) => {
+  const date = new Date(d);
+  const day = date.getDay();
+  const diff = (day === 0 ? -6 : 1) - day;
+  date.setDate(date.getDate() + diff);
+  date.setHours(0, 0, 0, 0);
+  return date;
+};
+const shortDate = (str) => {
+  const d = parseDate(str);
+  return `${d.getDate()} ${MESES_CORTO[d.getMonth()]}`;
+};
+const formatRut = (value) => {
+  const clean = String(value).replace(/[^0-9kK]/g, "").toUpperCase();
+  if (!clean) return "";
+  if (clean.length === 1) return clean;
+  const dv = clean.slice(-1);
+  const body = clean.slice(0, -1).replace(/\B(?=(\d{3})+(?!\d))/g, ".");
+  return `${body}-${dv}`;
+};
+const getImgSize = (dataUrl) =>
+  new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => resolve({ w: img.naturalWidth || 1, h: img.naturalHeight || 1 });
+    img.onerror = () => resolve({ w: 1, h: 1 });
+    img.src = dataUrl;
+  });
+
+// ---------- localStorage wrapper ----------
+const LS_PREFIX = "flujo_caja_";
+const localDB = {
+  get: (key) => {
+    try {
+      const v = localStorage.getItem(LS_PREFIX + key);
+      return v === null ? null : { key, value: v };
+    } catch (e) { return null; }
+  },
+  set: (key, value) => {
+    try { localStorage.setItem(LS_PREFIX + key, value); return true; } catch (e) { return false; }
+  },
+};
+
+const DEFAULT_CATEGORIES = ["Ventas", "Servicios", "Insumos", "Arriendo", "Sueldos", "Servicios básicos"];
+const DEFAULT_CENTERS = ["General", "Operaciones"];
+
+// ---------- Company Fields ----------
+function CompanyFields({ value, onChange }) {
+  const onLogoChange = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (ev) => {
+      const img = new Image();
+      img.onload = () => {
+        const maxDim = 300;
+        let w = img.width, h = img.height;
+        if (w > maxDim || h > maxDim) {
+          const s = maxDim / Math.max(w, h);
+          w = Math.round(w * s); h = Math.round(h * s);
+        }
+        const canvas = document.createElement("canvas");
+        canvas.width = w; canvas.height = h;
+        canvas.getContext("2d").drawImage(img, 0, 0, w, h);
+        onChange({ ...value, logo: canvas.toDataURL("image/png") });
+      };
+      img.src = ev.target.result;
+    };
+    reader.readAsDataURL(file);
+  };
+  return (
+    <div>
+      <label className="text-xs font-medium text-slate-500 mb-1 block">Logo</label>
+      <div className="flex items-center gap-3 mb-4">
+        <div className="w-16 h-16 rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-center overflow-hidden shrink-0">
+          {value.logo ? (
+            <img src={value.logo} alt="logo" className="max-w-full max-h-full object-contain" />
+          ) : (
+            <Icon name="Image" size={22} className="text-slate-300" />
+          )}
+        </div>
+        <div className="flex flex-col gap-1.5">
+          <label className="cursor-pointer bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-medium px-3 py-2 rounded-lg inline-flex items-center gap-1.5 w-max">
+            <Icon name="Image" size={15} /> Subir logo
+            <input type="file" accept="image/*" onChange={onLogoChange} className="hidden" />
+          </label>
+          {value.logo && (
+            <button onClick={() => onChange({ ...value, logo: "" })} className="text-xs text-rose-500 hover:text-rose-600 text-left">
+              Quitar logo
+            </button>
+          )}
+        </div>
+      </div>
+      <label className="text-xs font-medium text-slate-500 mb-1 block">Nombre de la empresa</label>
+      <input
+        value={value.name}
+        onChange={(e) => onChange({ ...value, name: e.target.value })}
+        placeholder="Ej: Mi Empresa SpA"
+        className="w-full px-3 py-2.5 text-sm rounded-xl border border-slate-200 focus:border-indigo-500 focus:outline-none mb-4 text-slate-700"
+      />
+      <label className="text-xs font-medium text-slate-500 mb-1 block">RUT</label>
+      <input
+        value={value.rut}
+        onChange={(e) => onChange({ ...value, rut: formatRut(e.target.value) })}
+        placeholder="12.345.678-9"
+        className="w-full px-3 py-2.5 text-sm rounded-xl border border-slate-200 focus:border-indigo-500 focus:outline-none text-slate-700"
+      />
+    </div>
+  );
+}
+
+function PeriodNavigator({ period, setPeriod, label, onPrev, onNext }) {
+  return (
+    <div className="bg-white rounded-xl border border-slate-200 p-2 mb-4 shadow-sm">
+      <div className="grid grid-cols-3 gap-1 mb-2">
+        {["dia", "semana", "mes"].map((p) => (
+          <button
+            key={p}
+            onClick={() => setPeriod(p)}
+            className={`py-1.5 rounded-lg text-xs font-medium transition-colors ${
+              period === p ? "bg-indigo-600 text-white" : "text-slate-500 hover:bg-slate-100"
+            }`}
+          >
+            {p === "dia" ? "Día" : p === "semana" ? "Semana" : "Mes"}
+          </button>
+        ))}
+      </div>
+      <div className="flex items-center justify-between">
+        <button onClick={onPrev} className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500"><Icon name="ChevronLeft" size={18} /></button>
+        <span className="text-sm font-semibold text-slate-700">{label}</span>
+        <button onClick={onNext} className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500"><Icon name="ChevronRight" size={18} /></button>
+      </div>
+    </div>
+  );
+}
+
+function TransactionModal({ initial, categories, costCenters, onSave, onClose }) {
+  const [type, setType] = useState(initial?.type || "expense");
+  const [amountStr, setAmountStr] = useState(initial ? formatThousands(String(initial.amount)) : "");
+  const [date, setDate] = useState(initial?.date || toDateStr(new Date()));
+  const [categoryId, setCategoryId] = useState(
+    categories.find((c) => c.id === initial?.categoryId) ? initial.categoryId : categories[0]?.id || ""
+  );
+  const [costCenterId, setCostCenterId] = useState(
+    costCenters.find((c) => c.id === initial?.costCenterId) ? initial.costCenterId : costCenters[0]?.id || ""
+  );
+  const [description, setDescription] = useState(initial?.description || "");
+  const amount = parseAmount(amountStr);
+  const isEdit = !!initial;
+
+  const submit = () => {
+    if (amount <= 0) return;
+    onSave({ id: initial?.id || uid(), type, amount, date, categoryId, costCenterId, description: description.trim() });
+  };
+
+  return (
+    <div className="fixed inset-0 bg-black/40 flex items-end sm:items-center justify-center z-50 sm:p-4" onClick={onClose}>
+      <div className="bg-white w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl p-5 overflow-y-auto" style={{ maxHeight: "92vh" }} onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-center justify-between mb-4">
+          <h2 className="text-lg font-bold text-slate-800">{isEdit ? "Editar movimiento" : "Nuevo movimiento"}</h2>
+          <button onClick={onClose} className="text-slate-400 hover:text-slate-600 p-1"><Icon name="X" size={20} /></button>
+        </div>
+
+        <div className="grid grid-cols-2 gap-2 mb-4">
+          <button onClick={() => setType("income")} className={`py-3 rounded-xl font-medium text-sm border-2 flex items-center justify-center gap-1.5 transition-colors ${type === "income" ? "border-emerald-500 bg-emerald-50 text-emerald-700" : "border-slate-200 text-slate-400 hover:border-slate-300"}`}>
+            <Icon name="ArrowUpRight" size={18} /> Ingreso
+          </button>
+          <button onClick={() => setType("expense")} className={`py-3 rounded-xl font-medium text-sm border-2 flex items-center justify-center gap-1.5 transition-colors ${type === "expense" ? "border-rose-500 bg-rose-50 text-rose-700" : "border-slate-200 text-slate-400 hover:border-slate-300"}`}>
+            <Icon name="ArrowDownRight" size={18} /> Gasto
+          </button>
+        </div>
+
+        <label className="text-xs font-medium text-slate-500 mb-1 block">Monto</label>
+        <div className="relative mb-4">
+          <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 text-lg font-medium">$</span>
+          <input value={amountStr} onChange={(e) => setAmountStr(formatThousands(e.target.value))} inputMode="numeric" placeholder="0" autoFocus
+            className="w-full pl-8 pr-3 py-3 text-xl font-bold text-slate-800 rounded-xl border border-slate-200 focus:border-indigo-500 focus:outline-none" />
+        </div>
+
+        <label className="text-xs font-medium text-slate-500 mb-1 block">Fecha</label>
+        <input type="date" value={date} onChange={(e) => setDate(e.target.value)}
+          className="w-full px-3 py-2.5 text-sm rounded-xl border border-slate-200 focus:border-indigo-500 focus:outline-none mb-4 text-slate-700" />
+
+        <label className="text-xs font-medium text-slate-500 mb-1 block">Categoría</label>
+        {categories.length === 0 ? (
+          <p className="text-xs text-amber-600 mb-4">Crea categorías en Ajustes.</p>
+        ) : (
+          <select value={categoryId} onChange={(e) => setCategoryId(e.target.value)}
+            className="w-full px-3 py-2.5 text-sm rounded-xl border border-slate-200 focus:border-indigo-500 focus:outline-none mb-4 text-slate-700 bg-white">
+            {categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+          </select>
+        )}
+
+        <label className="text-xs font-medium text-slate-500 mb-1 block">Centro de costo</label>
+        {costCenters.length === 0 ? (
+          <p className="text-xs text-amber-600 mb-4">Crea centros de costo en Ajustes.</p>
+        ) : (
+          <select value={costCenterId} onChange={(e) => setCostCenterId(e.target.value)}
+            className="w-full px-3 py-2.5 text-sm rounded-xl border border-slate-200 focus:border-indigo-500 focus:outline-none mb-4 text-slate-700 bg-white">
+            {costCenters.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+          </select>
+        )}
+
+        <label className="text-xs font-medium text-slate-500 mb-1 block">Descripción (opcional)</label>
+        <input value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Ej: Pago factura cliente X"
+          className="w-full px-3 py-2.5 text-sm rounded-xl border border-slate-200 focus:border-indigo-500 focus:outline-none mb-5 text-slate-700" />
+
+        <button onClick={submit} disabled={amount <= 0}
+          className={`w-full py-3 rounded-xl font-semibold text-white transition-colors ${amount > 0 ? "bg-indigo-600 hover:bg-indigo-700" : "bg-slate-300 cursor-not-allowed"}`}>
+          {isEdit ? "Guardar cambios" : "Guardar movimiento"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function ReportModal({ company, periodLabel, generating, onGenerate, onClose }) {
+  const [local, setLocal] = useState(company);
+  return (
+    <div className="fixed inset-0 bg-black/40 flex items-end sm:items-center justify-center z-50 sm:p-4" onClick={onClose}>
+      <div className="bg-white w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl p-5 overflow-y-auto" style={{ maxHeight: "92vh" }} onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-center justify-between mb-1">
+          <h2 className="text-lg font-bold text-slate-800">Generar informe PDF</h2>
+          <button onClick={onClose} className="text-slate-400 hover:text-slate-600 p-1"><Icon name="X" size={20} /></button>
+        </div>
+        <p className="text-xs text-slate-500 mb-4">Estos datos aparecerán en el encabezado del informe.</p>
+        <CompanyFields value={local} onChange={setLocal} />
+        <div className="bg-slate-50 rounded-lg p-3 text-xs text-slate-600 my-4">
+          <span className="font-medium">Período del informe:</span> {periodLabel}
+        </div>
+        <div className="flex gap-2">
+          <button onClick={onClose} className="flex-1 bg-slate-100 hover:bg-slate-200 text-slate-700 py-3 rounded-xl font-medium">Cancelar</button>
+          <button onClick={() => onGenerate(local)} disabled={generating}
+            className="flex-1 bg-indigo-600 hover:bg-indigo-700 disabled:bg-indigo-400 text-white py-3 rounded-xl font-semibold flex items-center justify-center gap-2">
+            {generating ? (<><Icon name="Loader2" size={18} className="animate-spin" /> Generando…</>) : (<><Icon name="FileText" size={18} /> Generar PDF</>)}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function App() {
+  const [transactions, setTransactions] = useState([]);
+  const [categories, setCategories] = useState([]);
+  const [costCenters, setCostCenters] = useState([]);
+  const [projection, setProjection] = useState({ byCenter: {} });
+  const [company, setCompany] = useState({ name: "", rut: "", logo: "" });
+  const [loading, setLoading] = useState(true);
+  const [tab, setTab] = useState("resumen");
+  const [period, setPeriod] = useState("mes");
+  const [refDate, setRefDate] = useState(new Date());
+  const [showAdd, setShowAdd] = useState(false);
+  const [editingTx, setEditingTx] = useState(null);
+  const [showReport, setShowReport] = useState(false);
+  const [generating, setGenerating] = useState(false);
+  const [newCat, setNewCat] = useState("");
+  const [newCenter, setNewCenter] = useState("");
+  const [confirmReset, setConfirmReset] = useState(false);
+  const [notice, setNotice] = useState(null);
+  const fileInputRef = React.useRef(null);
+
+  useEffect(() => {
+    const t = localDB.get("transactions");
+    if (t) { try { setTransactions(JSON.parse(t.value)); } catch (e) {} }
+    let loaded = false;
+    const c = localDB.get("config");
+    if (c) {
+      try {
+        const cfg = JSON.parse(c.value);
+        setCategories(cfg.categories || []);
+        setCostCenters(cfg.costCenters || []);
+        setProjection({ byCenter: (cfg.projection && cfg.projection.byCenter) || {} });
+        setCompany(cfg.company || { name: "", rut: "", logo: "" });
+        loaded = true;
+      } catch (e) {}
+    }
+    if (!loaded) {
+      setCategories(DEFAULT_CATEGORIES.map((n) => ({ id: uid(), name: n })));
+      setCostCenters(DEFAULT_CENTERS.map((n) => ({ id: uid(), name: n })));
+    }
+    setLoading(false);
+  }, []);
+
+  useEffect(() => {
+    if (loading) return;
+    const id = setTimeout(() => {
+      localDB.set("config", JSON.stringify({ categories, costCenters, projection, company }));
+    }, 400);
+    return () => clearTimeout(id);
+  }, [categories, costCenters, projection, company, loading]);
+
+  useEffect(() => {
+    if (!notice) return;
+    const id = setTimeout(() => setNotice(null), 3500);
+    return () => clearTimeout(id);
+  }, [notice]);
+
+  const persistTransactions = (next) => {
+    setTransactions(next);
+    localDB.set("transactions", JSON.stringify(next));
+  };
+
+  const openAdd = () => { setEditingTx(null); setShowAdd(true); };
+  const openEdit = (t) => { setEditingTx(t); setShowAdd(true); };
+  const closeModal = () => { setShowAdd(false); setEditingTx(null); };
+  const handleSave = (tx) => {
+    if (editingTx) persistTransactions(transactions.map((t) => (t.id === tx.id ? tx : t)));
+    else persistTransactions([tx, ...transactions]);
+    closeModal();
+  };
+  const handleDelete = (id) => persistTransactions(transactions.filter((t) => t.id !== id));
+
+  const catName = (id) => categories.find((c) => c.id === id)?.name || "Sin categoría";
+  const centerName = (id) => costCenters.find((c) => c.id === id)?.name || "Sin centro";
+
+  const range = useMemo(() => {
+    if (period === "dia") { const s = toDateStr(refDate); return { start: s, end: s }; }
+    if (period === "semana") {
+      const s = startOfWeek(refDate);
+      const e = new Date(s); e.setDate(s.getDate() + 6);
+      return { start: toDateStr(s), end: toDateStr(e) };
+    }
+    const s = new Date(refDate.getFullYear(), refDate.getMonth(), 1);
+    const e = new Date(refDate.getFullYear(), refDate.getMonth() + 1, 0);
+    return { start: toDateStr(s), end: toDateStr(e) };
+  }, [period, refDate]);
+
+  const periodLabel = useMemo(() => {
+    if (period === "dia") return `${refDate.getDate()} de ${MESES[refDate.getMonth()]} ${refDate.getFullYear()}`;
+    if (period === "semana") {
+      const s = parseDate(range.start), e = parseDate(range.end);
+      return `${s.getDate()} ${MESES_CORTO[s.getMonth()]} – ${e.getDate()} ${MESES_CORTO[e.getMonth()]} ${e.getFullYear()}`;
+    }
+    return `${MESES[refDate.getMonth()]} ${refDate.getFullYear()}`;
+  }, [period, refDate, range]);
+
+  const navigate = (dir) => {
+    const d = new Date(refDate);
+    if (period === "dia") d.setDate(d.getDate() + dir);
+    else if (period === "semana") d.setDate(d.getDate() + dir * 7);
+    else d.setMonth(d.getMonth() + dir);
+    setRefDate(d);
+  };
+
+  const periodTx = useMemo(() => transactions.filter((t) => t.date >= range.start && t.date <= range.end), [transactions, range]);
+
+  const totals = useMemo(() => {
+    const income = periodTx.filter((t) => t.type === "income").reduce((a, t) => a + t.amount, 0);
+    const expenses = periodTx.filter((t) => t.type === "expense").reduce((a, t) => a + t.amount, 0);
+    return { income, expenses, net: income - expenses };
+  }, [periodTx]);
+
+  const centerBreakdown = useMemo(() => {
+    const map = {};
+    costCenters.forEach((cc) => { map[cc.id] = { name: cc.name, income: 0, expenses: 0 }; });
+    map["none"] = { name: "Sin centro", income: 0, expenses: 0 };
+    periodTx.forEach((t) => {
+      const key = map[t.costCenterId] ? t.costCenterId : "none";
+      if (t.type === "income") map[key].income += t.amount;
+      else map[key].expenses += t.amount;
+    });
+    return Object.values(map).map((c) => ({ ...c, net: c.income - c.expenses })).filter((c) => c.income > 0 || c.expenses > 0).sort((a, b) => b.net - a.net);
+  }, [periodTx, costCenters]);
+
+  const categoryBreakdown = useMemo(() => {
+    const inc = {}, exp = {};
+    periodTx.forEach((t) => {
+      const target = t.type === "income" ? inc : exp;
+      const name = catName(t.categoryId);
+      target[name] = (target[name] || 0) + t.amount;
+    });
+    const toArr = (obj) => Object.entries(obj).map(([name, amount]) => ({ name, amount })).sort((a, b) => b.amount - a.amount);
+    return { income: toArr(inc), expenses: toArr(exp) };
+  }, [periodTx, categories]);
+
+  const trend = useMemo(() => {
+    const arr = [];
+    for (let i = 5; i >= 0; i--) {
+      const ref = new Date(refDate);
+      let start, end, label;
+      if (period === "dia") {
+        ref.setDate(ref.getDate() - i);
+        start = end = toDateStr(ref);
+        label = `${ref.getDate()}/${ref.getMonth() + 1}`;
+      } else if (period === "semana") {
+        ref.setDate(ref.getDate() - i * 7);
+        const s = startOfWeek(ref);
+        const e = new Date(s); e.setDate(s.getDate() + 6);
+        start = toDateStr(s); end = toDateStr(e);
+        label = `${s.getDate()}/${s.getMonth() + 1}`;
+      } else {
+        ref.setMonth(ref.getMonth() - i);
+        start = toDateStr(new Date(ref.getFullYear(), ref.getMonth(), 1));
+        end = toDateStr(new Date(ref.getFullYear(), ref.getMonth() + 1, 0));
+        label = MESES_CORTO[ref.getMonth()];
+      }
+      const tx = transactions.filter((t) => t.date >= start && t.date <= end);
+      const income = tx.filter((t) => t.type === "income").reduce((a, t) => a + t.amount, 0);
+      const expenses = tx.filter((t) => t.type === "expense").reduce((a, t) => a + t.amount, 0);
+      arr.push({ label, Ingresos: income, Gastos: expenses, Neto: income - expenses });
+    }
+    return arr;
+  }, [transactions, period, refDate]);
+
+  const projData = useMemo(() => {
+    const rows = costCenters.map((cc) => {
+      const p = projection.byCenter[cc.id] || { income: 0, expenses: 0 };
+      const income = p.income || 0, expenses = p.expenses || 0;
+      return { id: cc.id, name: cc.name, income, expenses, net: income - expenses };
+    });
+    const income = rows.reduce((a, r) => a + r.income, 0);
+    const expenses = rows.reduce((a, r) => a + r.expenses, 0);
+    const net = income - expenses;
+    return { rows, income, expenses, net, margin: income > 0 ? (net / income) * 100 : 0 };
+  }, [projection, costCenters]);
+
+  const updateProjCenter = (id, field, value) =>
+    setProjection((p) => ({ byCenter: { ...p.byCenter, [id]: { ...(p.byCenter[id] || { income: 0, expenses: 0 }), [field]: value } } }));
+
+  const thisMonthActual = useMemo(() => {
+    const now = new Date();
+    const s = toDateStr(new Date(now.getFullYear(), now.getMonth(), 1));
+    const e = toDateStr(new Date(now.getFullYear(), now.getMonth() + 1, 0));
+    const tx = transactions.filter((t) => t.date >= s && t.date <= e);
+    const income = tx.filter((t) => t.type === "income").reduce((a, t) => a + t.amount, 0);
+    const expenses = tx.filter((t) => t.type === "expense").reduce((a, t) => a + t.amount, 0);
+    return { income, expenses, net: income - expenses };
+  }, [transactions]);
+
+  const addCategory = () => {
+    const name = newCat.trim();
+    if (!name) return;
+    setCategories([...categories, { id: uid(), name }]);
+    setNewCat("");
+  };
+  const addCenter = () => {
+    const name = newCenter.trim();
+    if (!name) return;
+    setCostCenters([...costCenters, { id: uid(), name }]);
+    setNewCenter("");
+  };
+  const resetAll = () => {
+    persistTransactions([]);
+    setCategories(DEFAULT_CATEGORIES.map((n) => ({ id: uid(), name: n })));
+    setCostCenters(DEFAULT_CENTERS.map((n) => ({ id: uid(), name: n })));
+    setProjection({ byCenter: {} });
+    setConfirmReset(false);
+    setNotice("Datos restablecidos.");
+  };
+
+  const exportCSV = () => {
+    if (transactions.length === 0) { setNotice("No hay movimientos para exportar."); return; }
+    const headers = ["Fecha", "Tipo", "Monto", "Categoría", "Centro de costo", "Descripción"];
+    const rows = [...transactions].sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0)).map((t) => [
+      t.date, t.type === "income" ? "Ingreso" : "Gasto", t.amount, catName(t.categoryId), centerName(t.costCenterId), (t.description || "").replace(/\n/g, " "),
+    ]);
+    const esc = (v) => `"${String(v).replace(/"/g, '""')}"`;
+    const csv = [headers, ...rows].map((r) => r.map(esc).join(";")).join("\r\n");
+    const blob = new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = `flujo-caja-${toDateStr(new Date())}.csv`;
+    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    setNotice("CSV exportado.");
+  };
+
+  const exportBackup = () => {
+    const data = { transactions, categories, costCenters, projection, company, exportedAt: new Date().toISOString() };
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = `respaldo-flujo-caja-${toDateStr(new Date())}.json`;
+    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    setNotice("Respaldo exportado.");
+  };
+  const importBackup = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (ev) => {
+      try {
+        const data = JSON.parse(ev.target.result);
+        if (data.transactions) persistTransactions(data.transactions);
+        if (data.categories) setCategories(data.categories);
+        if (data.costCenters) setCostCenters(data.costCenters);
+        if (data.projection) setProjection(data.projection);
+        if (data.company) setCompany(data.company);
+        setNotice("Respaldo importado correctamente.");
+      } catch (err) {
+        setNotice("No se pudo leer el archivo de respaldo.");
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = "";
+  };
+
+  const generatePDF = async (co) => {
+    const { jsPDF } = window.jspdf;
+    const doc = new jsPDF({ unit: "mm", format: "a4" });
+    const pageW = doc.internal.pageSize.getWidth();
+    const pageH = doc.internal.pageSize.getHeight();
+    const margin = 15;
+    let y = 15;
+
+    if (co.logo) {
+      try {
+        const { w, h } = await getImgSize(co.logo);
+        const scale = Math.min(40 / w, 18 / h);
+        doc.addImage(co.logo, "PNG", margin, y, w * scale, h * scale);
+      } catch (e) {}
+    }
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(16);
+    doc.setTextColor(30, 41, 59);
+    doc.text(co.name || "Empresa", pageW - margin, y + 6, { align: "right" });
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(10);
+    doc.setTextColor(100, 116, 139);
+    if (co.rut) doc.text(`RUT: ${co.rut}`, pageW - margin, y + 12, { align: "right" });
+
+    y += 24;
+    doc.setDrawColor(226, 232, 240);
+    doc.setLineWidth(0.3);
+    doc.line(margin, y, pageW - margin, y);
+    y += 7;
+
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(14);
+    doc.setTextColor(30, 41, 59);
+    doc.text("Informe de Flujo de Caja", margin, y);
+    y += 6;
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(9.5);
+    doc.setTextColor(100, 116, 139);
+    doc.text(`Período: ${periodLabel}`, margin, y);
+    doc.text(`Generado: ${toDateStr(new Date())}`, pageW - margin, y, { align: "right" });
+    y += 6;
+
+    doc.autoTable({
+      startY: y,
+      head: [["Ingresos", "Gastos", "Resultado neto"]],
+      body: [[formatCLP(totals.income), formatCLP(totals.expenses), formatCLP(totals.net)]],
+      theme: "grid",
+      headStyles: { fillColor: [99, 102, 241], textColor: 255, halign: "center", fontSize: 10 },
+      bodyStyles: { halign: "center", fontSize: 12, fontStyle: "bold", textColor: [30, 41, 59] },
+      margin: { left: margin, right: margin },
+    });
+    y = doc.lastAutoTable.finalY + 9;
+
+    const sectionTitle = (txt) => {
+      if (y > pageH - 32) { doc.addPage(); y = 15; }
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(11);
+      doc.setTextColor(30, 41, 59);
+      doc.text(txt, margin, y);
+      y += 2;
+    };
+
+    if (periodTx.length === 0) {
+      doc.setFont("helvetica", "italic");
+      doc.setFontSize(10);
+      doc.setTextColor(100, 116, 139);
+      doc.text("Sin movimientos registrados en el período.", margin, y);
+      y += 8;
+    }
+
+    if (centerBreakdown.length) {
+      sectionTitle("Detalle por centro de costo");
+      doc.autoTable({
+        startY: y + 2,
+        head: [["Centro de costo", "Ingresos", "Gastos", "Resultado"]],
+        body: centerBreakdown.map((c) => [c.name, formatCLP(c.income), formatCLP(c.expenses), formatCLP(c.net)]),
+        theme: "striped",
+        headStyles: { fillColor: [99, 102, 241], textColor: 255 },
+        columnStyles: { 1: { halign: "right" }, 2: { halign: "right" }, 3: { halign: "right" } },
+        margin: { left: margin, right: margin },
+        styles: { fontSize: 9 },
+      });
+      y = doc.lastAutoTable.finalY + 9;
+    }
+
+    if (categoryBreakdown.income.length) {
+      sectionTitle("Ingresos por categoría");
+      doc.autoTable({
+        startY: y + 2,
+        head: [["Categoría", "Monto"]],
+        body: categoryBreakdown.income.map((c) => [c.name, formatCLP(c.amount)]),
+        theme: "striped",
+        headStyles: { fillColor: [16, 185, 129], textColor: 255 },
+        columnStyles: { 1: { halign: "right" } },
+        margin: { left: margin, right: margin },
+        styles: { fontSize: 9 },
+      });
+      y = doc.lastAutoTable.finalY + 9;
+    }
+    if (categoryBreakdown.expenses.length) {
+      sectionTitle("Gastos por categoría");
+      doc.autoTable({
+        startY: y + 2,
+        head: [["Categoría", "Monto"]],
+        body: categoryBreakdown.expenses.map((c) => [c.name, formatCLP(c.amount)]),
+        theme: "striped",
+        headStyles: { fillColor: [244, 63, 94], textColor: 255 },
+        columnStyles: { 1: { halign: "right" } },
+        margin: { left: margin, right: margin },
+        styles: { fontSize: 9 },
+      });
+      y = doc.lastAutoTable.finalY + 9;
+    }
+
+    if (periodTx.length) {
+      sectionTitle("Detalle de movimientos");
+      doc.autoTable({
+        startY: y + 2,
+        head: [["Fecha", "Tipo", "Categoría", "Centro", "Descripción", "Monto"]],
+        body: [...periodTx].sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0)).map((t) => [
+          t.date, t.type === "income" ? "Ingreso" : "Gasto", catName(t.categoryId), centerName(t.costCenterId), t.description || "-", (t.type === "income" ? "+" : "-") + formatCLP(t.amount),
+        ]),
+        theme: "striped",
+        headStyles: { fillColor: [71, 85, 105], textColor: 255 },
+        styles: { fontSize: 8 },
+        columnStyles: { 5: { halign: "right" } },
+        margin: { left: margin, right: margin },
+      });
+      y = doc.lastAutoTable.finalY + 9;
+    }
+
+    const hasProj = projData.rows.some((r) => r.income || r.expenses);
+    if (hasProj) {
+      sectionTitle("Proyección mensual por centro de costo (montos fijos)");
+      doc.autoTable({
+        startY: y + 2,
+        head: [["Centro de costo", "Ingreso fijo", "Gasto fijo", "Utilidad"]],
+        body: projData.rows.map((r) => [r.name, formatCLP(r.income), formatCLP(r.expenses), formatCLP(r.net)]),
+        foot: [["Total", formatCLP(projData.income), formatCLP(projData.expenses), formatCLP(projData.net)]],
+        theme: "striped",
+        headStyles: { fillColor: [139, 92, 246], textColor: 255 },
+        footStyles: { fillColor: [237, 233, 254], textColor: [30, 41, 59], fontStyle: "bold" },
+        columnStyles: { 1: { halign: "right" }, 2: { halign: "right" }, 3: { halign: "right" } },
+        margin: { left: margin, right: margin },
+        styles: { fontSize: 9 },
+      });
+    }
+
+    const pageCount = doc.internal.getNumberOfPages();
+    for (let i = 1; i <= pageCount; i++) {
+      doc.setPage(i);
+      doc.setFont("helvetica", "normal");
+      doc.setFontSize(8);
+      doc.setTextColor(148, 163, 184);
+      doc.text(`Página ${i} de ${pageCount}`, pageW - margin, pageH - 8, { align: "right" });
+      doc.text("App de Flujo de Caja", margin, pageH - 8);
+    }
+    doc.save(`informe-flujo-caja-${toDateStr(new Date())}.pdf`);
+  };
+
+  const handleGenerateReport = async (co) => {
+    setCompany(co);
+    setGenerating(true);
+    try {
+      await generatePDF(co);
+      setShowReport(false);
+      setNotice("Informe PDF generado.");
+    } catch (e) {
+      setNotice("No se pudo generar el PDF. Revisa tu conexión e intenta nuevamente.");
+    } finally {
+      setGenerating(false);
+    }
+  };
+
+  if (loading) {
+    return <div className="min-h-screen bg-slate-50 flex items-center justify-center"><div className="text-slate-400 text-sm">Cargando…</div></div>;
+  }
+
+  return (
+    <div className="min-h-screen bg-slate-50 text-slate-900">
+      <div className="max-w-3xl mx-auto px-4 py-5">
+        <div className="flex items-center justify-between mb-5">
+          <div className="flex items-center gap-2.5">
+            <div className="bg-indigo-600 text-white w-9 h-9 rounded-xl flex items-center justify-center shadow-sm"><Icon name="Wallet" size={20} /></div>
+            <div>
+              <h1 className="text-lg font-bold text-slate-800 leading-tight">Flujo de Caja</h1>
+              <p className="text-xs text-slate-500">Ingresos, gastos y proyección</p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <button onClick={openAdd} className="bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium px-3 py-2 rounded-xl flex items-center gap-1.5 shadow-sm">
+              <Icon name="Plus" size={18} /> <span className="hidden sm:inline">Agregar</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-4 gap-1 bg-white rounded-xl p-1 mb-5 shadow-sm border border-slate-200">
+          {[
+            { id: "resumen", label: "Resumen", icon: "BarChart3" },
+            { id: "movimientos", label: "Movimientos", icon: "Receipt" },
+            { id: "proyeccion", label: "Proyección", icon: "Target" },
+            { id: "config", label: "Ajustes", icon: "Settings" },
+          ].map((t) => {
+            const active = tab === t.id;
+            return (
+              <button key={t.id} onClick={() => setTab(t.id)}
+                className={`flex flex-col items-center gap-1 py-2 rounded-lg text-xs font-medium transition-colors ${active ? "bg-indigo-50 text-indigo-700" : "text-slate-500 hover:bg-slate-50"}`}>
+                <Icon name={t.icon} size={18} />
+                {t.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {tab === "resumen" && (
+          <div>
+            <PeriodNavigator period={period} setPeriod={setPeriod} label={periodLabel} onPrev={() => navigate(-1)} onNext={() => navigate(1)} />
+
+            <div className="flex gap-2 mb-4">
+              <button onClick={() => setShowReport(true)} className="flex-1 bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-sm font-medium py-2.5 rounded-xl flex items-center justify-center gap-1.5 shadow-sm">
+                <Icon name="FileText" size={16} className="text-indigo-600" /> Informe PDF
+              </button>
+              <button onClick={exportCSV} className="flex-1 bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-sm font-medium py-2.5 rounded-xl flex items-center justify-center gap-1.5 shadow-sm">
+                <Icon name="Download" size={16} className="text-indigo-600" /> Exportar CSV
+              </button>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2 mb-4">
+              <div className="bg-white rounded-xl p-3 border border-slate-200 shadow-sm">
+                <div className="flex items-center gap-1 text-emerald-600 text-xs font-medium mb-1"><Icon name="ArrowUpRight" size={14} /> Ingresos</div>
+                <div className="font-bold text-sm sm:text-lg text-slate-800">{formatCLP(totals.income)}</div>
+              </div>
+              <div className="bg-white rounded-xl p-3 border border-slate-200 shadow-sm">
+                <div className="flex items-center gap-1 text-rose-600 text-xs font-medium mb-1"><Icon name="ArrowDownRight" size={14} /> Gastos</div>
+                <div className="font-bold text-sm sm:text-lg text-slate-800">{formatCLP(totals.expenses)}</div>
+              </div>
+              <div className={`rounded-xl p-3 border shadow-sm ${totals.net >= 0 ? "bg-emerald-50 border-emerald-200" : "bg-rose-50 border-rose-200"}`}>
+                <div className="flex items-center gap-1 text-slate-600 text-xs font-medium mb-1"><Icon name="Wallet" size={14} /> Resultado</div>
+                <div className={`font-bold text-sm sm:text-lg ${totals.net >= 0 ? "text-emerald-700" : "text-rose-700"}`}>{formatCLP(totals.net)}</div>
+              </div>
+            </div>
+
+            <div className="bg-white rounded-xl p-4 border border-slate-200 mb-4 shadow-sm">
+              <h3 className="font-semibold text-sm mb-3 text-slate-700">Tendencia ({period === "dia" ? "últimos días" : period === "semana" ? "últimas semanas" : "últimos meses"})</h3>
+              {ResponsiveContainer ? (
+              <ResponsiveContainer width="100%" height={220}>
+                <ComposedChart data={trend} margin={{ top: 8, right: 4, left: -12, bottom: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
+                  <XAxis dataKey="label" tick={{ fontSize: 11, fill: "#64748b" }} axisLine={false} tickLine={false} />
+                  <YAxis tick={{ fontSize: 11, fill: "#64748b" }} axisLine={false} tickLine={false} width={46}
+                    tickFormatter={(v) => (Math.abs(v) >= 1000000 ? `${(v / 1000000).toFixed(1)}M` : Math.abs(v) >= 1000 ? `${Math.round(v / 1000)}k` : v)} />
+                  <Tooltip formatter={(v) => formatCLP(v)} contentStyle={{ borderRadius: 12, border: "1px solid #e2e8f0", fontSize: 12 }} />
+                  <Legend wrapperStyle={{ fontSize: 12 }} />
+                  <Bar dataKey="Ingresos" fill="#10b981" radius={[4, 4, 0, 0]} maxBarSize={26} />
+                  <Bar dataKey="Gastos" fill="#f43f5e" radius={[4, 4, 0, 0]} maxBarSize={26} />
+                  <Line type="monotone" dataKey="Neto" stroke="#6366f1" strokeWidth={2} dot={{ r: 3 }} />
+                </ComposedChart>
+              </ResponsiveContainer>
+              ) : (
+                <div className="flex flex-col gap-2">
+                  {trend.map((d) => {
+                    const max = Math.max(1, ...trend.map((x) => Math.max(x.Ingresos, x.Gastos)));
+                    return (
+                      <div key={d.label} className="flex items-center gap-2">
+                        <span className="text-xs text-slate-500 w-10 shrink-0">{d.label}</span>
+                        <div className="flex-1 flex flex-col gap-0.5">
+                          <div className="h-2.5 bg-emerald-400 rounded-full" style={{ width: `${(d.Ingresos / max) * 100}%` }} />
+                          <div className="h-2.5 bg-rose-400 rounded-full" style={{ width: `${(d.Gastos / max) * 100}%` }} />
+                        </div>
+                        <span className={`text-xs font-medium w-20 text-right shrink-0 ${d.Neto >= 0 ? "text-emerald-600" : "text-rose-600"}`}>{formatCLP(d.Neto)}</span>
+                      </div>
+                    );
+                  })}
+                  <div className="flex gap-3 text-xs text-slate-500 mt-1">
+                    <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 bg-emerald-400 rounded-full inline-block" /> Ingresos</span>
+                    <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 bg-rose-400 rounded-full inline-block" /> Gastos</span>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="bg-white rounded-xl p-4 border border-slate-200 mb-4 shadow-sm">
+              <h3 className="font-semibold text-sm mb-3 flex items-center gap-1.5 text-slate-700"><Icon name="Building2" size={16} className="text-indigo-600" /> Por centro de costo</h3>
+              {centerBreakdown.length === 0 ? (
+                <p className="text-xs text-slate-400">Sin movimientos en este período.</p>
+              ) : (
+                centerBreakdown.map((c) => (
+                  <div key={c.name} className="py-2 border-b border-slate-100 last:border-0">
+                    <div className="flex justify-between items-center mb-1">
+                      <span className="text-sm font-medium text-slate-700">{c.name}</span>
+                      <span className={`text-sm font-semibold ${c.net >= 0 ? "text-emerald-600" : "text-rose-600"}`}>{formatCLP(c.net)}</span>
+                    </div>
+                    <div className="flex gap-3 text-xs">
+                      <span className="text-emerald-600">+{formatCLP(c.income)}</span>
+                      <span className="text-rose-600">−{formatCLP(c.expenses)}</span>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+
+            <div className="grid sm:grid-cols-2 gap-4">
+              <div className="bg-white rounded-xl p-4 border border-slate-200 shadow-sm">
+                <h3 className="font-semibold text-sm mb-3 flex items-center gap-1.5 text-slate-700"><Icon name="Tag" size={16} className="text-emerald-600" /> Ingresos por categoría</h3>
+                {categoryBreakdown.income.length === 0 ? (<p className="text-xs text-slate-400">Sin ingresos.</p>) : (
+                  categoryBreakdown.income.map((c) => {
+                    const max = categoryBreakdown.income[0].amount || 1;
+                    return (
+                      <div key={c.name} className="mb-2.5">
+                        <div className="flex justify-between text-xs mb-1"><span className="text-slate-600">{c.name}</span><span className="font-medium text-slate-700">{formatCLP(c.amount)}</span></div>
+                        <div className="h-1.5 bg-slate-100 rounded-full overflow-hidden"><div className="h-full bg-emerald-400 rounded-full" style={{ width: `${(c.amount / max) * 100}%` }} /></div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+              <div className="bg-white rounded-xl p-4 border border-slate-200 shadow-sm">
+                <h3 className="font-semibold text-sm mb-3 flex items-center gap-1.5 text-slate-700"><Icon name="Tag" size={16} className="text-rose-600" /> Gastos por categoría</h3>
+                {categoryBreakdown.expenses.length === 0 ? (<p className="text-xs text-slate-400">Sin gastos.</p>) : (
+                  categoryBreakdown.expenses.map((c) => {
+                    const max = categoryBreakdown.expenses[0].amount || 1;
+                    return (
+                      <div key={c.name} className="mb-2.5">
+                        <div className="flex justify-between text-xs mb-1"><span className="text-slate-600">{c.name}</span><span className="font-medium text-slate-700">{formatCLP(c.amount)}</span></div>
+                        <div className="h-1.5 bg-slate-100 rounded-full overflow-hidden"><div className="h-full bg-rose-400 rounded-full" style={{ width: `${(c.amount / max) * 100}%` }} /></div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {tab === "movimientos" && (
+          <div>
+            <PeriodNavigator period={period} setPeriod={setPeriod} label={periodLabel} onPrev={() => navigate(-1)} onNext={() => navigate(1)} />
+            {periodTx.length === 0 ? (
+              <div className="bg-white rounded-xl border border-slate-200 p-8 text-center shadow-sm">
+                <Icon name="Receipt" size={32} className="text-slate-300 mx-auto mb-2" />
+                <p className="text-sm text-slate-500 mb-3">No hay movimientos en este período.</p>
+                <button onClick={openAdd} className="text-sm text-indigo-600 hover:text-indigo-700 font-medium">+ Agregar el primero</button>
+              </div>
+            ) : (
+              <div className="bg-white rounded-xl border border-slate-200 divide-y divide-slate-100 shadow-sm overflow-hidden">
+                {[...periodTx].sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0)).map((t) => (
+                  <div key={t.id} className="flex items-center gap-3 p-3">
+                    <div className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${t.type === "income" ? "bg-emerald-50 text-emerald-600" : "bg-rose-50 text-rose-600"}`}>
+                      <Icon name={t.type === "income" ? "ArrowUpRight" : "ArrowDownRight"} size={18} />
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <div className="text-sm font-medium text-slate-700 truncate">{catName(t.categoryId)}{t.description ? ` · ${t.description}` : ""}</div>
+                      <div className="text-xs text-slate-500">{centerName(t.costCenterId)} · {shortDate(t.date)}</div>
+                    </div>
+                    <div className={`text-sm font-semibold shrink-0 ${t.type === "income" ? "text-emerald-600" : "text-rose-600"}`}>{t.type === "income" ? "+" : "−"}{formatCLP(t.amount)}</div>
+                    <button onClick={() => openEdit(t)} className="text-slate-300 hover:text-indigo-500 shrink-0 p-1"><Icon name="Pencil" size={16} /></button>
+                    <button onClick={() => handleDelete(t.id)} className="text-slate-300 hover:text-rose-500 shrink-0 p-1"><Icon name="Trash2" size={16} /></button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {tab === "proyeccion" && (
+          <div>
+            <div className={`rounded-2xl p-5 mb-4 text-white shadow-sm ${projData.net >= 0 ? "bg-emerald-600" : "bg-rose-600"}`}>
+              <div className="text-sm opacity-90 mb-1 flex items-center gap-1.5"><Icon name="Target" size={16} /> Utilidad proyectada mensual</div>
+              <div className="text-3xl font-bold">{formatCLP(projData.net)}</div>
+              <div className="flex gap-5 mt-3 text-sm opacity-90">
+                <span>Anual: {formatCLP(projData.net * 12)}</span>
+                <span>Margen: {projData.margin.toFixed(1)}%</span>
+              </div>
+            </div>
+
+            <p className="text-xs text-slate-500 mb-3 px-1">Define los montos fijos mensuales de cada centro de costo. La utilidad = ingresos fijos − gastos fijos.</p>
+
+            {projData.rows.length === 0 ? (
+              <div className="bg-white rounded-xl border border-slate-200 p-6 text-center shadow-sm">
+                <Icon name="Building2" size={28} className="text-slate-300 mx-auto mb-2" />
+                <p className="text-sm text-slate-500 mb-3">No tienes centros de costo.</p>
+                <button onClick={() => setTab("config")} className="text-sm text-indigo-600 hover:text-indigo-700 font-medium">Crear en Ajustes</button>
+              </div>
+            ) : (
+              projData.rows.map((r) => (
+                <div key={r.id} className="bg-white rounded-xl border border-slate-200 p-4 mb-3 shadow-sm">
+                  <div className="flex items-center justify-between mb-3">
+                    <span className="font-semibold text-sm text-slate-700 flex items-center gap-1.5"><Icon name="Building2" size={15} className="text-indigo-600" /> {r.name}</span>
+                    <span className={`text-sm font-bold ${r.net >= 0 ? "text-emerald-600" : "text-rose-600"}`}>{formatCLP(r.net)}</span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="text-xs text-emerald-600 font-medium mb-1 block">Ingreso fijo</label>
+                      <div className="relative">
+                        <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 text-sm">$</span>
+                        <input inputMode="numeric" value={r.income ? r.income.toLocaleString("es-CL") : ""} onChange={(e) => updateProjCenter(r.id, "income", parseAmount(e.target.value))} placeholder="0"
+                          className="w-full pl-6 pr-2 py-2 text-sm rounded-lg border border-slate-200 focus:border-emerald-500 focus:outline-none text-slate-700" />
+                      </div>
+                    </div>
+                    <div>
+                      <label className="text-xs text-rose-600 font-medium mb-1 block">Gasto fijo</label>
+                      <div className="relative">
+                        <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 text-sm">$</span>
+                        <input inputMode="numeric" value={r.expenses ? r.expenses.toLocaleString("es-CL") : ""} onChange={(e) => updateProjCenter(r.id, "expenses", parseAmount(e.target.value))} placeholder="0"
+                          className="w-full pl-6 pr-2 py-2 text-sm rounded-lg border border-slate-200 focus:border-rose-500 focus:outline-none text-slate-700" />
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              ))
+            )}
+
+            <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm mt-1">
+              <h3 className="font-semibold text-sm mb-3 text-slate-700">Proyectado vs. real (mes actual)</h3>
+              <div className="grid grid-cols-3 gap-2 text-center">
+                <div><div className="text-xs text-slate-500 mb-1">Proyectado</div><div className={`text-sm font-bold ${projData.net >= 0 ? "text-emerald-600" : "text-rose-600"}`}>{formatCLP(projData.net)}</div></div>
+                <div><div className="text-xs text-slate-500 mb-1">Real</div><div className={`text-sm font-bold ${thisMonthActual.net >= 0 ? "text-emerald-600" : "text-rose-600"}`}>{formatCLP(thisMonthActual.net)}</div></div>
+                <div><div className="text-xs text-slate-500 mb-1">Diferencia</div><div className={`text-sm font-bold ${thisMonthActual.net - projData.net >= 0 ? "text-emerald-600" : "text-rose-600"}`}>{thisMonthActual.net - projData.net >= 0 ? "+" : "−"}{formatCLP(Math.abs(thisMonthActual.net - projData.net))}</div></div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {tab === "config" && (
+          <div>
+            <div className="bg-white rounded-xl border border-slate-200 p-4 mb-4 shadow-sm">
+              <h3 className="font-semibold text-sm mb-3 flex items-center gap-1.5 text-slate-700"><Icon name="Tag" size={16} className="text-indigo-600" /> Categorías</h3>
+              <div className="flex flex-wrap gap-2 mb-3">
+                {categories.map((c) => (
+                  <span key={c.id} className="inline-flex items-center gap-1.5 bg-slate-100 text-slate-700 text-sm px-3 py-1.5 rounded-lg">
+                    {c.name}<button onClick={() => setCategories(categories.filter((x) => x.id !== c.id))} className="text-slate-400 hover:text-rose-500"><Icon name="X" size={14} /></button>
+                  </span>
+                ))}
+                {categories.length === 0 && <span className="text-xs text-slate-400">Sin categorías.</span>}
+              </div>
+              <div className="flex gap-2">
+                <input value={newCat} onChange={(e) => setNewCat(e.target.value)} onKeyDown={(e) => e.key === "Enter" && addCategory()} placeholder="Nueva categoría"
+                  className="flex-1 px-3 py-2 text-sm rounded-lg border border-slate-200 focus:border-indigo-500 focus:outline-none text-slate-700" />
+                <button onClick={addCategory} className="bg-indigo-600 hover:bg-indigo-700 text-white px-3 py-2 rounded-lg text-sm font-medium">Agregar</button>
+              </div>
+            </div>
+
+            <div className="bg-white rounded-xl border border-slate-200 p-4 mb-4 shadow-sm">
+              <h3 className="font-semibold text-sm mb-3 flex items-center gap-1.5 text-slate-700"><Icon name="Building2" size={16} className="text-indigo-600" /> Centros de costo</h3>
+              <div className="flex flex-wrap gap-2 mb-3">
+                {costCenters.map((c) => (
+                  <span key={c.id} className="inline-flex items-center gap-1.5 bg-slate-100 text-slate-700 text-sm px-3 py-1.5 rounded-lg">
+                    {c.name}<button onClick={() => setCostCenters(costCenters.filter((x) => x.id !== c.id))} className="text-slate-400 hover:text-rose-500"><Icon name="X" size={14} /></button>
+                  </span>
+                ))}
+                {costCenters.length === 0 && <span className="text-xs text-slate-400">Sin centros de costo.</span>}
+              </div>
+              <div className="flex gap-2">
+                <input value={newCenter} onChange={(e) => setNewCenter(e.target.value)} onKeyDown={(e) => e.key === "Enter" && addCenter()} placeholder="Nuevo centro de costo"
+                  className="flex-1 px-3 py-2 text-sm rounded-lg border border-slate-200 focus:border-indigo-500 focus:outline-none text-slate-700" />
+                <button onClick={addCenter} className="bg-indigo-600 hover:bg-indigo-700 text-white px-3 py-2 rounded-lg text-sm font-medium">Agregar</button>
+              </div>
+            </div>
+
+            <div className="bg-white rounded-xl border border-slate-200 p-4 mb-4 shadow-sm">
+              <h3 className="font-semibold text-sm mb-3 flex items-center gap-1.5 text-slate-700"><Icon name="FileText" size={16} className="text-indigo-600" /> Datos de la empresa</h3>
+              <p className="text-xs text-slate-500 mb-3">Se usan en el encabezado del informe PDF.</p>
+              <CompanyFields value={company} onChange={setCompany} />
+            </div>
+
+            <div className="bg-white rounded-xl border border-slate-200 p-4 mb-4 shadow-sm">
+              <h3 className="font-semibold text-sm mb-3 flex items-center gap-1.5 text-slate-700"><Icon name="Download" size={16} className="text-indigo-600" /> Datos</h3>
+              <div className="flex flex-col gap-2">
+                <button onClick={exportCSV} className="bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-medium px-3 py-2 rounded-lg inline-flex items-center gap-1.5 w-max">
+                  <Icon name="Download" size={15} /> Exportar movimientos (CSV)
+                </button>
+                <button onClick={exportBackup} className="bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-medium px-3 py-2 rounded-lg inline-flex items-center gap-1.5 w-max">
+                  <Icon name="Download" size={15} /> Exportar respaldo completo (JSON)
+                </button>
+                <button onClick={() => fileInputRef.current?.click()} className="bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-medium px-3 py-2 rounded-lg inline-flex items-center gap-1.5 w-max">
+                  <Icon name="Upload" size={15} /> Importar respaldo (JSON)
+                </button>
+                <input ref={fileInputRef} type="file" accept="application/json" onChange={importBackup} className="hidden" />
+                <p className="text-xs text-slate-400 mt-1">Usa el respaldo JSON para mover tus datos entre dispositivos o navegadores.</p>
+              </div>
+            </div>
+
+            <div className="bg-white rounded-xl border border-rose-200 p-4 shadow-sm">
+              <h3 className="font-semibold text-sm mb-2 flex items-center gap-1.5 text-rose-600"><Icon name="AlertTriangle" size={16} /> Zona de riesgo</h3>
+              {!confirmReset ? (
+                <button onClick={() => setConfirmReset(true)} className="text-sm text-rose-600 hover:text-rose-700 font-medium">Borrar todos los datos</button>
+              ) : (
+                <div>
+                  <p className="text-xs text-slate-600 mb-2">Esto elimina todos los movimientos y restablece la configuración. No se puede deshacer.</p>
+                  <div className="flex gap-2">
+                    <button onClick={resetAll} className="bg-rose-600 hover:bg-rose-700 text-white px-3 py-1.5 rounded-lg text-sm font-medium">Sí, borrar todo</button>
+                    <button onClick={() => setConfirmReset(false)} className="bg-slate-100 hover:bg-slate-200 text-slate-700 px-3 py-1.5 rounded-lg text-sm font-medium">Cancelar</button>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {showAdd && <TransactionModal initial={editingTx} categories={categories} costCenters={costCenters} onSave={handleSave} onClose={closeModal} />}
+      {showReport && <ReportModal company={company} periodLabel={periodLabel} generating={generating} onGenerate={handleGenerateReport} onClose={() => setShowReport(false)} />}
+      {notice && <div className="fixed bottom-4 left-1/2 -translate-x-1/2 bg-slate-800 text-white text-sm px-4 py-2.5 rounded-xl shadow-lg z-50">{notice}</div>}
+    </div>
+  );
+}
+
+function waitForLibs(cb, tries = 0) {
+  const ready = window.React && window.ReactDOM && window.Recharts && window.lucide && window.jspdf;
+  if (ready) { cb(); }
+  else if (tries < 100) { setTimeout(() => waitForLibs(cb, tries + 1), 100); }
+  else { cb(); }
+}
+waitForLibs(() => {
+  ReactDOM.createRoot(document.getElementById("flujo-caja-root")).render(<App />);
+});
+</script>
+
+</body>
+</html>
